@@ -103,7 +103,7 @@ function speakWord(word) {
 }
 
 /* ---------- ناوبری (SPA) ---------- */
-const VIEWS = ["home", "lessons", "lesson", "flashcards", "quiz", "search"];
+const VIEWS = ["home", "lessons", "lesson", "flashcards", "quiz", "search", "data"];
 let currentView = "home";
 let currentLesson = 1;
 
@@ -644,6 +644,385 @@ function resetProgress() {
 }
 
 /* ============================================================
+   تم روشن / تاریک
+   ============================================================ */
+const THEME_KEY = "vocab504-theme-v1";
+
+function currentTheme() {
+  return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+}
+
+function applyTheme(theme, persist) {
+  const t = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", t);
+
+  const btn = $("#themeToggle");
+  if (btn) {
+    const dark = t === "dark";
+    btn.setAttribute("aria-pressed", String(dark));
+    btn.title = dark ? "تغییر به تم روشن" : "تغییر به تم تاریک";
+    $("#themeIcon").textContent = dark ? "☀️" : "🌙";
+    $("#themeLabel").textContent = dark ? "روشن" : "تاریک";
+  }
+  const meta = $('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", t === "dark" ? "#10132a" : "#f4f6fb");
+
+  if (persist) {
+    try { localStorage.setItem(THEME_KEY, t); } catch (e) { /* ignore */ }
+  }
+}
+
+function toggleTheme() {
+  applyTheme(currentTheme() === "dark" ? "light" : "dark", true);
+}
+
+function wireTheme() {
+  applyTheme(currentTheme(), false);
+  const btn = $("#themeToggle");
+  if (btn) btn.addEventListener("click", toggleTheme);
+}
+
+/* ============================================================
+   برون‌بری و درون‌بری اکسل
+   ------------------------------------------------------------
+   ستون‌ها: شماره | کلمه | ترجمه | وضعیت
+   وضعیت: «یادگرفته‌شده» / «نیاز به تمرین» / «یادگرفته‌نشده»
+   ============================================================ */
+const IO_SHEET_WORDS = "واژه‌ها";
+const IO_SHEET_SUMMARY = "خلاصهٔ پیشرفت";
+const IO_COLS = [{ w: 8 }, { w: 26 }, { w: 40 }, { w: 20 }];
+const IO_STATUS_LEARNED = "یادگرفته‌شده";
+const IO_STATUS_WEAK = "نیاز به تمرین";
+const IO_STATUS_NEW = "یادگرفته‌نشده";
+
+/* وضعیت فعلی یک واژه */
+function ioStatusOf(id) {
+  if (isLearned(id)) return IO_STATUS_LEARNED;
+  if (isWeak(id)) return IO_STATUS_WEAK;
+  return IO_STATUS_NEW;
+}
+
+/* تبدیل متن آزاد به کلید وضعیت: learned | weak | new | "" (خالی = دست نزن) */
+function ioStatusKey(raw) {
+  const s = ioNormText(raw);
+  if (!s) return "";
+  if (/^(یادگرفته ?شده|یاد گرفته ?شده|آموخته ?شده|آموخته|حفظ ?شده|بلد(م|ی)?|learned|learn|done|ok|yes|true|✓|✔|۱|1)$/.test(s)) return "learned";
+  if (/^(نیاز به تمرین|نیازمند تمرین|نیاز به تکرار|دشوار|سخت|ضعیف|فراموش ?شده|نمی ?دانم|مشکل ?دار|weak|hard|difficult|again|no|false|✗|✘|۲|2)$/.test(s)) return "weak";
+  if (/^(یادگرفته ?نشده|یاد نگرفته|نخوانده|نشده|جدید|بدون وضعیت|خالی|new|none|not ?learned|0|۳|3)$/.test(s)) return "new";
+  return "";
+}
+
+/* یکسان‌سازی متن: ارقام لاتین، حروف عربی → فارسی، حذف فاصله‌های اضافی */
+function ioNormText(v) {
+  if (v === null || v === undefined) return "";
+  let s = String(v);
+  s = s.replace(/[\u200c\u200e\u200f\u202a-\u202e]/g, ""); // نویسه‌های کنترلی و نیم‌فاصله
+  s = s.replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d)));
+  s = s.replace(/[٠-٩]/g, (d) => String("٠١٢٣٤٥٦٧٨٩".indexOf(d)));
+  s = s.replace(/[يی]/g, "ی").replace(/ك/g, "ک").replace(/[أإآ]/g, "ا").replace(/ة/g, "ه");
+  return s.replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/* نام سرصفحه بدون فاصله برای تطبیق آسان‌تر */
+function ioNormName(v) {
+  return ioNormText(v).replace(/[\s_\-ٔ]/g, "").replace(/[«»"'()]/g, "");
+}
+
+/* شمارهٔ واژه از سلول: ارقام فارسی/عربی/لاتین، «واژه ۱۲» و امثال آن */
+function ioParseId(v) {
+  if (typeof v === "number" && isFinite(v)) return Math.trunc(v);
+  const s = ioNormText(v);
+  if (!s) return NaN;
+  const digits = s.replace(/[^\d]/g, "");
+  if (!digits) return NaN;
+  return parseInt(digits, 10);
+}
+
+function ioHeaderRow() {
+  return ["شماره", "کلمه", "ترجمه", "وضعیت"];
+}
+
+function ioRow(w) {
+  return [w.id, w.word, w.meaning, ioStatusOf(w.id)];
+}
+
+/* شیت همهٔ واژه‌ها (۵۰۴ سطر) */
+function ioSheetAll() {
+  const rows = [ioHeaderRow()];
+  WORDS.forEach((w) => rows.push(ioRow(w)));
+  return { name: IO_SHEET_WORDS, cols: IO_COLS, rows };
+}
+
+/* شیت واژه‌های علامت‌خورده (آموخته‌شده یا نیازمند تمرین) */
+function ioSheetMarked() {
+  const rows = [ioHeaderRow()];
+  WORDS.forEach((w) => {
+    const st = ioStatusOf(w.id);
+    if (st !== IO_STATUS_NEW) rows.push([w.id, w.word, w.meaning, st]);
+  });
+  return { name: IO_SHEET_WORDS, cols: IO_COLS, rows };
+}
+
+/* شیت خلاصهٔ پیشرفت — برای مرجع کاربر، درون‌بری نمی‌شود */
+function ioSheetSummary() {
+  const learned = progress.learned.length;
+  const weak = progress.weak.filter((id) => !isLearned(id)).length;
+  const pct = TOTAL_WORDS ? Math.round((learned / TOTAL_WORDS) * 100) : 0;
+  const lastQuiz = progress.quizResults.length
+    ? progress.quizResults[progress.quizResults.length - 1]
+    : null;
+
+  const rows = [
+    ["عنوان", "مقدار"],
+    ["مجموع واژه‌ها", TOTAL_WORDS],
+    ["یادگرفته‌شده", learned],
+    ["نیاز به تمرین", weak],
+    ["یادگرفته‌نشده", Math.max(0, TOTAL_WORDS - learned - weak)],
+    ["درصد پیشرفت", pct + "٪"],
+    ["روزهای متوالی", progress.streak || 0],
+    ["آزمون‌های ثبت‌شده", progress.quizResults.length],
+    ["آخرین آزمون", lastQuiz ? toFa(lastQuiz.correct) + " از " + toFa(lastQuiz.total) + " — " + lastQuiz.date : "—"],
+    ["تاریخ برون‌بری", ioDateStamp()],
+  ];
+  return { name: IO_SHEET_SUMMARY, cols: [{ w: 20 }, { w: 34 }], rows };
+}
+
+/* تاریخ و ساعت فارسی برای نام فایل و شیت خلاصه */
+function ioDateStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "/" + p(d.getMonth() + 1) + "/" + p(d.getDate()) +
+    " " + p(d.getHours()) + ":" + p(d.getMinutes());
+}
+
+function ioFileStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate());
+}
+
+/* پیام وضعیت زیر بخش اکسل */
+function ioSetStatus(text, kind) {
+  const el = $("#ioStatus");
+  if (!el) return;
+  el.textContent = text;
+  el.hidden = !text;
+  el.classList.toggle("ok", kind === "ok");
+  el.classList.toggle("err", kind === "err");
+}
+
+/* دکمه در حال کار */
+function ioBusy(btn, busy, label) {
+  if (!btn) return;
+  if (busy) {
+    btn.dataset.label = btn.textContent;
+    btn.textContent = label || "در حال انجام…";
+    btn.disabled = true;
+    btn.classList.add("is-busy");
+  } else {
+    if (btn.dataset.label) btn.textContent = btn.dataset.label;
+    btn.disabled = false;
+    btn.classList.remove("is-busy");
+  }
+}
+
+/* ---------- برون‌بری ---------- */
+async function doExport(markedOnly) {
+  const btn = markedOnly ? $("#btnExportMarked") : $("#btnExportAll");
+  ioSetStatus("");
+  ioBusy(btn, true, "در حال ساخت فایل…");
+  try {
+    if (typeof XLSX === "undefined") throw new Error("موتور اکسل بارگذاری نشده است.");
+
+    const wordsSheet = markedOnly ? ioSheetMarked() : ioSheetAll();
+    const count = wordsSheet.rows.length - 1;
+    if (!count) {
+      ioSetStatus("هیچ واژه‌ای علامت نخورده است؛ ابتدا چند واژه را یاد بگیرید یا «همه» را برون‌بری کنید.", "err");
+      return;
+    }
+
+    const bytes = await XLSX.build([wordsSheet, ioSheetSummary()]);
+    const name = "504-words-" + (markedOnly ? "marked-" : "all-") + ioFileStamp() + ".xlsx";
+    XLSX.saveAs(bytes, name);
+
+    const kb = Math.max(1, Math.round(bytes.length / 1024));
+    ioSetStatus(
+      "فایل «" + name + "» آماده شد: " + toFa(count) + " واژه و حجم " + toFa(kb) + " کیلوبایت.",
+      "ok"
+    );
+  } catch (e) {
+    ioSetStatus("برون‌بری انجام نشد: " + (e && e.message ? e.message : String(e)), "err");
+  } finally {
+    ioBusy(btn, false);
+  }
+}
+
+/* ---------- خواندن سرصفحه و ستون‌ها ---------- */
+const IO_HEAD_ID = /^(شماره|شمارهواژه|شمارهکلمه|شمارهلغت|شمارهایدی|شمارهردیف|ردیف|id|no|number|num)$/;
+const IO_HEAD_WORD = /^(کلمه|واژه|لغت|انگلیسی|کلمهانگلیسی|واژهانگلیسی|word|english|term)$/;
+const IO_HEAD_MEANING = /^(ترجمه|معنی|معنا|فارسی|ترجمهفارسی|معنیفارسی|ترجمهمعنی|meaning|translation|persian|fa)$/;
+const IO_HEAD_STATUS = /^(وضعیت|وضعیتیادگیری|وضعیتآموزش|یادگیری|status|state|learned)$/;
+
+/**
+ * سطرها را می‌خواند و ستون‌ها را بر اساس نام سرصفحه پیدا می‌کند.
+ * خروجی: { updates: Map<id, key>, rows, badId, badStatus, unknownStatus }
+ */
+function ioReadSheet(rows) {
+  const updates = new Map();
+  const result = { updates, rows: 0, badId: 0, badStatus: 0, textMismatch: 0, ignored: 0 };
+
+  if (!rows || !rows.length) return result;
+
+  // یافتن سطر سرصفحه در ۱۰ سطر نخست
+  let headerIdx = -1;
+  let map = null;
+  for (let r = 0; r < Math.min(rows.length, 10); r++) {
+    const cells = rows[r] || [];
+    const found = { id: -1, word: -1, meaning: -1, status: -1 };
+    cells.forEach((c, i) => {
+      const n = ioNormName(c);
+      if (!n) return;
+      if (found.id < 0 && IO_HEAD_ID.test(n)) found.id = i;
+      else if (found.word < 0 && IO_HEAD_WORD.test(n)) { found.word = i; }
+      else if (found.meaning < 0 && IO_HEAD_MEANING.test(n)) { found.meaning = i; }
+      else if (found.status < 0 && IO_HEAD_STATUS.test(n)) { found.status = i; }
+    });
+    if (found.id >= 0 && found.status >= 0) { headerIdx = r; map = found; break; }
+  }
+
+  // اگر سرصفحه پیدا نشد، حالت پیش‌فرض: ستون ۰ = شماره، ستون ۳ = وضعیت
+  if (!map) {
+    map = { id: 0, word: 1, meaning: 2, status: 3 };
+    headerIdx = -1;
+  }
+
+  const start = headerIdx + 1;
+
+  for (let r = start; r < rows.length; r++) {
+    const cells = rows[r] || [];
+    if (!cells.length) continue;
+
+    const id = ioParseId(cells[map.id]);
+    if (!isFinite(id)) {
+      // سطر کاملاً خالی را خطا حساب نکنیم
+      const anyText = cells.some((c) => ioNormText(c) !== "");
+      if (anyText) result.badId++;
+      continue;
+    }
+    if (!wordById(id)) { result.badId++; continue; }
+
+    result.rows++;
+
+    const rawStatus = map.status >= 0 ? cells[map.status] : "";
+    if (ioNormText(rawStatus) === "") { continue; } // خالی = دست نزن
+
+    const key = ioStatusKey(rawStatus);
+    if (!key) { result.badStatus++; continue; }
+
+    // اگر ستون کلمه/ترجمه پر است ولی با دادهٔ ما نمی‌خواند، هشدار بده
+    const w = wordById(id);
+    const fileWord = map.word >= 0 ? ioNormText(cells[map.word]) : "";
+    if (fileWord && w && fileWord !== ioNormText(w.word)) result.textMismatch++;
+
+    updates.set(id, key);
+  }
+
+  return result;
+}
+
+/* ---------- اعمال تغییرات (ادغام، نه بازنویسی) ---------- */
+function ioApply(updates) {
+  const out = { learned: 0, weak: 0, cleared: 0 };
+
+  updates.forEach((key, id) => {
+    const wasLearned = isLearned(id);
+    const wasWeak = isWeak(id);
+
+    if (key === "learned") {
+      if (!wasLearned) { progress.learned.push(id); out.learned++; }
+      progress.weak = progress.weak.filter((x) => x !== id);
+    } else if (key === "weak") {
+      if (wasLearned) { progress.learned = progress.learned.filter((x) => x !== id); out.cleared++; }
+      if (!wasWeak) { progress.weak.push(id); out.weak++; }
+    } else if (key === "new") {
+      if (wasLearned) progress.learned = progress.learned.filter((x) => x !== id);
+      if (wasWeak) progress.weak = progress.weak.filter((x) => x !== id);
+      if (wasLearned || wasWeak) out.cleared++;
+    }
+  });
+
+  // حذف تکرارها و مرتب‌سازی
+  progress.learned = [...new Set(progress.learned)].sort((a, b) => a - b);
+  progress.weak = [...new Set(progress.weak)].sort((a, b) => a - b);
+  saveProgress();
+  renderHeaderProgress();
+
+  return out;
+}
+
+/* ---------- درون‌بری ---------- */
+async function doImportFile(file) {
+  if (!file) return;
+  ioSetStatus("در حال خواندن «" + file.name + "»…", "");
+  try {
+    if (typeof XLSX === "undefined") throw new Error("موتور اکسل بارگذاری نشده است.");
+    if (file.size === 0) throw new Error("فایل خالی است.");
+
+    const wb = await XLSX.readFile(file);
+    if (!wb || !wb.sheets || !wb.sheets.length) throw new Error("این فایل هیچ شیتی ندارد.");
+
+    // شیت واژه‌ها را ترجیح می‌دهیم
+    const sheet =
+      wb.sheets.find((s) => ioNormName(s.name).indexOf("واژه") >= 0) ||
+      wb.sheets.find((s) => ioNormName(s.name).indexOf("کلمات") >= 0) ||
+      wb.sheets[0];
+
+    const res = ioReadSheet(sheet.rows || []);
+    if (!res.updates.size && !res.rows) {
+      throw new Error("هیچ سطر معتبری پیدا نشد. مطمئن شوید ستون «شماره» و «وضعیت» وجود دارد.");
+    }
+    if (!res.updates.size) {
+      throw new Error("ستون «وضعیت» خالی است؛ چیزی برای به‌روزرسانی نبود.");
+    }
+
+    const applied = ioApply(res.updates);
+
+    // نمایش تغییرات فوری
+    if (currentView === "home") renderHome();
+    if (currentView === "lessons") renderLessons();
+    if (currentView === "lesson") openLesson(currentLesson);
+    if (currentView === "flashcards") initFlashcards();
+
+    const bits = [toFa(res.updates.size) + " واژه خوانده شد"];
+    if (applied.learned) bits.push(toFa(applied.learned) + " آموخته‌شده");
+    if (applied.weak) bits.push(toFa(applied.weak) + " نیاز به تمرین");
+    if (applied.cleared) bits.push(toFa(applied.cleared) + " پاک‌شده");
+
+    let msg = "درون‌بری کامل شد: " + bits.join(" · ") + ".";
+    if (res.badId) msg += " " + toFa(res.badId) + " سطر شمارهٔ نامعتبر داشت و رد شد.";
+    if (res.badStatus) msg += " " + toFa(res.badStatus) + " سطر وضعیت ناشناخته داشت و رد شد.";
+    if (res.textMismatch) msg += " " + toFa(res.textMismatch) + " سطر متن کلمه با شماره هم‌خوان نبود (فقط شماره اعمال شد).";
+
+    ioSetStatus(msg, "ok");
+  } catch (e) {
+    ioSetStatus("درون‌بری انجام نشد: " + (e && e.message ? e.message : String(e)), "err");
+  }
+}
+
+function wireExcelIO() {
+  $("#btnExportAll").addEventListener("click", () => doExport(false));
+  $("#btnExportMarked").addEventListener("click", () => doExport(true));
+
+  $("#btnImportPick").addEventListener("click", () => $("#importFile").click());
+  $("#importFile").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    // پاک‌کردن مقدار تا انتخاب دوبارهٔ همان فایل هم رویداد بدهد
+    e.target.value = "";
+    doImportFile(file);
+  });
+}
+
+/* ============================================================
    اتصال رویدادها و راه‌اندازی
    ============================================================ */
 function wireGlobal() {
@@ -662,6 +1041,10 @@ function wireGlobal() {
 
   // دکمه‌های فلش‌کارت
   wireFlashcards();
+
+  // تم و اکسل
+  wireTheme();
+  wireExcelIO();
 
   // آزمون
   $("#btnStartQuiz").addEventListener("click", startQuiz);

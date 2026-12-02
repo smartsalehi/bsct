@@ -10,7 +10,26 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;700;800;900&display=swap" rel="stylesheet">
+  <meta name="theme-color" content="#f4f6fb">
   <link rel="stylesheet" href="style.css">
+  <script>
+    /* تم را پیش از رنگ‌آمیزی اولین فریم ست می‌کنیم تا پرش رنگ (flash) نداشته باشیم */
+    (function () {
+      var t = "light";
+      try {
+        t = localStorage.getItem("vocab504-theme-v1");
+        if (t !== "dark" && t !== "light") {
+          t = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+      } catch (e) {
+        t = "light";
+      }
+      document.documentElement.setAttribute("data-theme", t);
+      /* رنگ نوار مرورگر در موبایل هم همان اول هماهنگ شود */
+      var m = document.querySelector('meta[name="theme-color"]');
+      if (m) m.setAttribute("content", t === "dark" ? "#10132a" : "#f4f6fb");
+    })();
+  </script>
 </head>
 <body>
 
@@ -35,6 +54,7 @@
         <button class="nav-item" data-nav="flashcards">فلش‌کارت</button>
         <button class="nav-item" data-nav="quiz">آزمون</button>
         <button class="nav-item" data-nav="search">جستجو</button>
+        <button class="nav-item" data-nav="data">اکسل</button>
       </nav>
 
       <div class="header-progress" title="پیشرفت کلی">
@@ -44,6 +64,12 @@
         </svg>
         <span id="headerPct">۰٪</span>
       </div>
+
+      <button class="theme-toggle" id="themeToggle" type="button" aria-pressed="false"
+              aria-label="تغییر تم روشن و تاریک" title="تغییر تم">
+        <span class="theme-icon" id="themeIcon" aria-hidden="true">🌙</span>
+        <span class="theme-label" id="themeLabel">تاریک</span>
+      </button>
     </div>
   </header>
 
@@ -228,7 +254,7 @@
         <div class="quiz-run" id="quizRun" hidden>
           <div class="quiz-top">
             <span class="quiz-count" id="quizCountLabel">سؤال ۱ از ۱۰</span>
-            <div style="flex:1;height:8px;background:#e3e6f2;border-radius:99px;overflow:hidden">
+            <div style="flex:1;height:8px;background:var(--track);border-radius:99px;overflow:hidden">
               <div id="quizBar" style="height:100%;width:0;background:linear-gradient(90deg,var(--primary),#8b7bff);border-radius:99px;transition:width .35s ease"></div>
             </div>
             <span class="quiz-score" id="quizScoreLabel">۰ امتیاز</span>
@@ -274,6 +300,62 @@
         </div>
       </section>
 
+      <!-- ── اکسل (برون‌بری / درون‌بری) ── -->
+      <section class="view" id="view-data" hidden>
+        <div class="view-head">
+          <h1>اکسل</h1>
+          <p>پیشرفت خود را در یک فایل اکسل ذخیره کنید یا فایل قبلی را بازگردانید.</p>
+        </div>
+
+        <div class="io-grid">
+          <div class="panel io-card">
+            <h2 class="io-title">📤 برون‌بری به اکسل</h2>
+            <p class="io-desc">
+              فایل <code>.xlsx</code> با ستون‌های
+              <b>شماره</b> ، <b>کلمه</b> ، <b>ترجمه</b> و <b>وضعیت</b> ساخته می‌شود.
+              این فایل در اکسل، LibreOffice و Google Sheets باز می‌شود.
+            </p>
+            <div class="io-actions">
+              <button class="btn btn-primary" id="btnExportAll">برون‌بری همهٔ ۵۰۴ واژه</button>
+              <button class="btn btn-secondary" id="btnExportMarked">فقط واژه‌های علامت‌خورده</button>
+            </div>
+            <p class="io-hint">شیت دوم فایل شامل خلاصهٔ پیشرفت (درصد، تعداد روزهای متوالی و تاریخ) است.</p>
+          </div>
+
+          <div class="panel io-card">
+            <h2 class="io-title">📥 درون‌بری از اکسل</h2>
+            <p class="io-desc">
+              فایل اکسل را انتخاب کنید. ستون‌ها بر اساس <b>نام سرصفحه</b> شناسایی می‌شوند،
+              پس ترتیب آن‌ها مهم نیست. فقط <b>شماره</b> و <b>وضعیت</b> خوانده می‌شوند.
+            </p>
+            <div class="io-actions">
+              <button class="btn btn-secondary" id="btnImportPick">انتخاب فایل اکسل…</button>
+              <input type="file" id="importFile" accept=".xlsx,.xlsm,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+            </div>
+            <p class="io-hint">
+              درون‌بری چیزی را پاک نمی‌کند: واژه‌های موجود در فایل به‌روزرسانی می‌شوند و
+              واژه‌های دیگر وضعیت فعلی خود را نگه می‌دارند.
+            </p>
+          </div>
+        </div>
+
+        <p class="io-status" id="ioStatus" hidden></p>
+
+        <div class="panel io-card io-guide">
+          <h2 class="io-title">راهنمای مقادیر ستون «وضعیت»</h2>
+          <div class="io-status-legend">
+            <span class="io-chip io-chip-learned">یادگرفته‌شده</span>
+            <span class="io-chip io-chip-weak">نیاز به تمرین</span>
+            <span class="io-chip io-chip-new">یادگرفته‌نشده</span>
+          </div>
+          <p class="io-hint">
+            هنگام درون‌بری، مقادیر «یادگرفته‌شده / learned / ✓ / ۱» به معنی آموخته‌شده و
+            «نیاز به تمرین / weak» به معنی واژهٔ دشوار در نظر گرفته می‌شود.
+            سلول خالی یعنی «دست نزن».
+          </p>
+        </div>
+      </section>
+
     </div>
   </main>
 
@@ -298,8 +380,9 @@
     </div>
   </div>
 
-  <!-- ابتدا داده، سپس منطق برنامه -->
+  <!-- ابتدا داده، سپس موتور اکسل، سپس منطق برنامه -->
   <script src="data.js"></script>
+  <script src="xlsx.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
